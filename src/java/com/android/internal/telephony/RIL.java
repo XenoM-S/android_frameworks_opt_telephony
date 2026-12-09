@@ -3100,6 +3100,21 @@ public class RIL extends BaseCommands implements CommandsInterface {
             case RIL_UNSOL_ON_USSD:
                 String[] resp = (String[])ret;
 
+                /* Vendor RILs (e.g. LG lge-ril on OMAP4) sometimes send
+                 * unsolicited messages whose number collides with
+                 * RIL_UNSOL_ON_USSD and whose payload does not decode as
+                 * a string array; p.readStringArray() then returns a
+                 * zero-length array. Indexing it below threw
+                 * ArrayIndexOutOfBoundsException, killed the RILJ reader
+                 * thread, dropped the rild socket and made the framework
+                 * replay RADIO_POWER (AT+CFUN=4), wedging the modem in an
+                 * endless rild / DLP recovery loop. */
+                if (resp.length == 0) {
+                    if (RILJ_LOGD) unsljLogMore(response,
+                            "<empty string array from RIL, ignored>");
+                    break;
+                }
+
                 if (resp.length < 2) {
                     resp = new String[2];
                     resp[0] = ((String[])ret)[0];
