@@ -602,7 +602,25 @@ public class RIL extends BaseCommands implements CommandsInterface {
 
                         //Rlog.v(RILJ_LOG_TAG, "Read packet: " + length + " bytes");
 
-                        processResponse(p);
+                        /* A single malformed vendor parcel must not cost
+                         * us the whole socket: lge-ril (u2/P760, L6260) sends
+                         * unsolicited messages whose payload does not match
+                         * what the dispatch switch expects, and when one of
+                         * them throws the reader thread used to die, the rild
+                         * socket dropped, the framework replayed its
+                         * RADIO_POWER state (AT+CFUN=4), and the modem ended
+                         * up wedged in an endless rild / DLP recovery loop.
+                         * A parse failure cannot desync the stream: each
+                         * message is fully read from the socket before it is
+                         * parsed, so losing one notification beats losing
+                         * the radio link. */
+                        try {
+                            processResponse(p);
+                        } catch (Throwable tr) {
+                            Rlog.e(RILJ_LOG_TAG,
+                                "Uncaught exception processing RIL message, keeping reader alive",
+                                tr);
+                        }
                         p.recycle();
                     }
                 } catch (java.io.IOException ex) {
@@ -3031,7 +3049,12 @@ public class RIL extends BaseCommands implements CommandsInterface {
             return;
         }
 
-        switch(response) {
+        /* The parse switch above is guarded, but this dispatch switch
+         * decodes vendor payloads directly (RIL_UNSOL_ON_USSD indexes its
+         * string array without a length check, and friends). One malformed
+         * lge-ril parcel throwing here used to kill the RILJ reader thread
+         * and drop the rild socket. Mirror the parse switch's protection. */
+        try {switch(response) {
             case RIL_UNSOL_RESPONSE_RADIO_STATE_CHANGED:
                 /* has bonus radio state int */
                 RadioState newState = getRadioStateFromInt(p.readInt());
@@ -3473,6 +3496,14 @@ public class RIL extends BaseCommands implements CommandsInterface {
                     }
                 }
                 break;
+        }
+        } catch (Throwable tr) {
+            /* A vendor parcel that throws while being dispatched must
+             * degrade to a log line, never to a dead RILJ reader and a
+             * radio power storm. The first closing brace above ends the
+             * dispatch switch; this catch closes the try that wraps it. */
+            Rlog.e(RILJ_LOG_TAG, "Exception dispatching unsol response: " + response +
+                " Exception: " + tr.toString());
         }
     }
 
